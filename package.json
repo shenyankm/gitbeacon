@@ -19,7 +19,7 @@
     "build:plugin": "npm run build && node scripts/build-plugin.mjs"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@types/node": "22.19.7",
     "prettier": "3.9.10",
     "typescript": "5.9.3"
@@ -29,7 +29,7 @@
     "url": "git+https://github.com/shenyankm/gitbeacon.git"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.6.0",
     "zod": "4.6.7"
   }
 }

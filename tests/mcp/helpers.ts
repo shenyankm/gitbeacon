@@ -4,6 +4,10 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { beforeFixtureCleanup } from "../helpers.ts";
 
+export function inbox(joined: Record<string, any>) {
+  return { uri: joined.inboxUri, _meta: { "io.github.shenyankm.gitbeacon/sessionToken": joined.sessionToken } };
+}
+
 export async function connectMcp(
   t: TestContext,
   cwd: string,

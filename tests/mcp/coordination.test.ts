@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fixture } from "../helpers.ts";
-import { connectMcp } from "./helpers.ts";
+import { connectMcp, inbox } from "./helpers.ts";
 import { eventsIn, readReceipt } from "../../src/core/mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
 
@@ -18,7 +18,7 @@ async function eventually(check: () => Promise<boolean>, milliseconds = 15000) {
 }
 
 test(
-  "real stdio processes automatically detect peer conflicts, push the bound inbox, and preserve unread data on disconnect",
+  "real stdio processes detect peer conflicts, notify an authorized listener, and preserve unread data on disconnect",
   { timeout: 30000 },
   async (t) => {
     const f = await fixture(t);
@@ -29,7 +29,7 @@ test(
       updates.push(message);
     });
     const joined = await receiver.call("join_session");
-    assert.equal(joined.inboxUri, `gitbeacon://inbox/${joined.session.key}`);
+    assert.ok(!joined.inboxUri.includes(joined.sessionToken));
     const subscription = await receiver.client.listen({ resourceSubscriptions: [joined.inboxUri] });
     assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [joined.inboxUri]);
     await observer.call("track_repository");
@@ -38,7 +38,7 @@ test(
     await eventually(async () => updates.length > 0);
     assert.ok(updates.length > 0);
     assert.ok(updates.every((update) => JSON.stringify(update).includes(joined.inboxUri)));
-    const resources = await receiver.client.readResource({ uri: joined.inboxUri });
+    const resources = await receiver.client.readResource(inbox(joined));
     assert.match(JSON.stringify(resources), /peer unmerged|conflict/);
     const repo = await repository(f.b);
     const event = (await eventsIn(repo)).find(

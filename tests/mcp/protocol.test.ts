@@ -6,13 +6,14 @@ import { repository } from "../../src/core/repository.ts";
 import { mcpIdentity } from "../../src/core/mcp-mailbox.ts";
 import { readReceipt, sessionKey, sendMessage } from "../../src/core/mailbox.ts";
 import { fixture, git } from "../helpers.ts";
-import { connectMcp } from "./helpers.ts";
+import { connectMcp, inbox } from "./helpers.ts";
 
 test("MCP discovers typed tools and reads new/dirty repositories without state writes", async (t) => {
   const f = await fixture(t);
   const { client, call, stderr } = await connectMcp(t, f.b);
   const tools = (await client.listTools()).tools;
   assert.equal(tools.length, 17);
+  assert.ok(tools.every((tool) => tool.outputSchema?.type === "object"));
   assert.equal(client.getServerCapabilities()?.logging, undefined);
   assert.equal(client.getServerCapabilities()?.resources?.subscribe, true);
   const removed = [
@@ -84,7 +85,15 @@ test("one MCP connection selects independent repositories with cwd without a cat
   const { call } = await connectMcp(t, f.b);
   assert.equal((await call("repository_status", { cwd: clone })).initialized, false);
   const receiver = await call("join_session");
-  const other = await call("join_session", { cwd: clone, sessionToken: receiver.sessionToken });
+  await assert.rejects(
+    call("join_session", { cwd: clone, sessionToken: receiver.sessionToken }),
+    /Unknown sessionToken/,
+  );
+  const other = await call("join_session", { cwd: clone });
+  await assert.rejects(
+    call("send_message", { cwd: clone, sessionToken: receiver.sessionToken, text: "wrong scope" }),
+    /Unknown sender/,
+  );
   const sender = await call("join_session", { cwd: f.a });
   assert.notEqual(receiver.session.key, other.session.key);
   const sent = await call("send_message", {
@@ -95,7 +104,7 @@ test("one MCP connection selects independent repositories with cwd without a cat
   const batch = await call("receive_messages", { sessionToken: receiver.sessionToken });
   assert.equal(batch.notifications[0].event.id, sent.eventId);
   assert.deepEqual(
-    (await call("receive_messages", { cwd: clone, sessionToken: receiver.sessionToken })).notifications,
+    (await call("receive_messages", { cwd: clone, sessionToken: other.sessionToken })).notifications,
     [],
   );
   const summary = await call("repository_status");
@@ -107,6 +116,7 @@ test("one MCP connection selects independent repositories with cwd without a cat
   assert.equal(local.repository.root, f.b);
   assert.equal(remote.repository.root, clone);
   assert.equal(local.events.length, 1);
+  assert.ok(!JSON.stringify(local).includes("only this repository"));
   assert.equal(remote.events.length, 0);
   assert.equal(remote.sessions.length, 1);
   await assert.rejects(access(join(f.root, "state", "web-repositories.json")), { code: "ENOENT" });
@@ -149,7 +159,7 @@ test("large inbox previews stay bounded and details resume across real stdio rec
   const joined = await receiver.call("join_session");
   const text = "😀中文".repeat(2500);
   const event = await sendMessage({ cwd: f.a, adapter: "gitbeacon", session: "fixture", text });
-  const resource = await receiver.client.readResource({ uri: joined.inboxUri });
+  const resource = await receiver.client.readResource(inbox(joined));
   const content = resource.contents[0];
   assert.ok("text" in content);
   assert.ok(Buffer.byteLength(content.text) < 8192);

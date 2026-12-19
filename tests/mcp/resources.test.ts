@@ -7,10 +7,145 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { beforeFixtureCleanup, fixture } from "../helpers.ts";
-import { readReceipt } from "../../src/core/mailbox.ts";
+import { readReceipt, sendMessage } from "../../src/core/mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
+import { connectMcp, inbox } from "./helpers.ts";
 
 const entry = fileURLToPath(new URL("../../dist/mcp/main.js", import.meta.url));
+
+test("2026 inbox discovery is stable, reads are authorized per request and rejoin revokes old URIs", async (t) => {
+  const f = await fixture(t);
+  const a = await connectMcp(t, f.a);
+  const b = await connectMcp(t, f.b);
+  const before = await a.client.listResources();
+  assert.deepEqual(
+    before.resources.map((resource) => resource.uri),
+    ["gitbeacon://health"],
+  );
+  const first = await a.call("join_session");
+  const second = await a.call("join_session");
+  assert.deepEqual((await a.client.listResources({}, { cacheMode: "bypass" })).resources, before.resources);
+  assert.deepEqual((await b.client.listResources()).resources, before.resources);
+  assert.equal((await b.client.listResourceTemplates()).resourceTemplates.length, 7);
+  const missing = { code: -32602 };
+  await assert.rejects(a.client.readResource({ uri: first.inboxUri }), missing);
+  await assert.rejects(a.client.readResource({ ...inbox(second), uri: first.inboxUri }), missing);
+  await assert.rejects(
+    b.client.readResource({ ...inbox(first), uri: `gitbeacon://inbox/${first.session.key}` }),
+    missing,
+  );
+  const crossProcess = await b.client.readResource(inbox(first));
+  assert.deepEqual(crossProcess.contents, (await a.client.readResource(inbox(first))).contents);
+  await assert.rejects(b.client.readResource({ uri: first.inboxUri }), missing);
+  const resumed = await b.call("join_session", { cwd: f.a, sessionToken: first.sessionToken });
+  assert.notEqual(first.inboxUri, resumed.inboxUri);
+  await assert.rejects(a.client.readResource(inbox(first)), missing);
+  await a.client.readResource(inbox(resumed));
+  await b.call("leave_session", { cwd: f.a, sessionToken: first.sessionToken });
+  await assert.rejects(a.client.readResource(inbox(resumed)), missing);
+  assert.deepEqual(
+    (await a.client.listen({ resourceSubscriptions: [first.inboxUri, resumed.inboxUri] })).honoredFilter,
+    {},
+  );
+});
+
+test(
+  "scoped views share no tokens, publish per-session changes, and report scan progress",
+  { timeout: 30000 },
+  async (t) => {
+    const f = await fixture(t);
+    const owner = await connectMcp(t, f.a);
+    const { client, call } = await connectMcp(t, f.b);
+    const first = await owner.call("join_session");
+    const second = await call("join_session");
+    const uris = first.resourceUris;
+    assert.equal(Object.keys(uris).length, 6);
+    async function read(uri: string) {
+      const result = await client.readResource({ ...inbox(first), uri });
+      const content = result.contents[0];
+      assert.ok("text" in content);
+      assert.ok(!content.text.includes(first.sessionToken) && !content.text.includes("activationToken"));
+      return JSON.parse(content.text);
+    }
+    for (const uri of Object.values<string>(uris)) {
+      await assert.rejects(client.readResource({ ...inbox(second), uri }), { code: -32602 });
+    }
+    assert.equal((await read(uris.repository)).root, f.a);
+    assert.equal((await read(uris.worktrees)).worktrees.length, 4);
+    assert.ok((await read(uris.branches)).branches.length >= 4);
+    assert.equal((await read(uris.sessions)).sessions.length, 2);
+    assert.equal((await read(uris.conflicts)).tracked, false);
+    assert.equal((await read(uris.changes)).pending, 0);
+    assert.ok((await read("gitbeacon://health")).tools.completed >= 1);
+    const updates: string[] = [];
+    client.setNotificationHandler("notifications/resources/updated", ({ params }) => {
+      updates.push(params.uri);
+    });
+    const stream = await client.listen({
+      resourceSubscriptions: [uris.changes, uris.sessions, uris.repository.replace("repository", "branches")],
+    });
+    assert.deepEqual(stream.honoredFilter.resourceSubscriptions, [uris.changes, uris.sessions]);
+    const waitFor = async (uri: string) => {
+      for (let n = 0; n < 60 && !updates.includes(uri); n++) await delay(100);
+      assert.ok(updates.includes(uri));
+    };
+    await waitFor(uris.sessions);
+    updates.length = 0;
+    await call("send_message", { sessionToken: second.sessionToken, text: "private user message" });
+    await waitFor(uris.changes);
+    const recent = await read(uris.changes);
+    assert.equal(recent.pending, 1);
+    assert.ok(!JSON.stringify(recent).includes("private user message"));
+    await stream.close();
+    const batch = await owner.call("receive_messages", { sessionToken: first.sessionToken });
+    await owner.call("acknowledge_messages", { sessionToken: first.sessionToken, deliveryId: batch.deliveryId });
+    assert.equal((await read(uris.changes)).pending, 0);
+    await call("track_repository");
+    const steps: number[] = [];
+    const scan = await client.callTool(
+      { name: "scan_repository", arguments: {} },
+      { onprogress: ({ progress }) => steps.push(progress) },
+    );
+    assert.ok(!scan.isError, JSON.stringify(scan.content));
+    assert.deepEqual(steps, [0, 1, 2, 3, 4]);
+    assert.ok((await read(uris.conflicts)).metrics.durationMs >= 0);
+    await owner.call("join_session", { sessionToken: first.sessionToken });
+    await assert.rejects(read(uris.sessions), { code: -32602 });
+  },
+);
+
+test(
+  "2026 listen filters unauthorized URIs, routes concurrent streams and cancels by ID",
+  { timeout: 15000 },
+  async (t) => {
+    const f = await fixture(t);
+    const owner = await connectMcp(t, f.a);
+    const { client } = await connectMcp(t, f.b);
+    const a = await owner.call("join_session");
+    const b = await owner.call("join_session");
+    const updates: { id: unknown; uri: string }[] = [];
+    client.setNotificationHandler("notifications/resources/updated", ({ params }) => {
+      updates.push({ id: params._meta?.["io.modelcontextprotocol/subscriptionId"], uri: params.uri });
+    });
+    const invalid = a.inboxUri.slice(0, -64) + "0".repeat(64);
+    await assert.rejects(client.readResource({ ...inbox(a), uri: invalid }), { code: -32602 });
+    const first = await client.listen({ resourceSubscriptions: [invalid, a.inboxUri], resourcesListChanged: true });
+    const second = await client.listen({ resourceSubscriptions: [b.inboxUri] });
+    assert.deepEqual(first.honoredFilter, { resourceSubscriptions: [a.inboxUri] });
+    assert.deepEqual(second.honoredFilter, { resourceSubscriptions: [b.inboxUri] });
+    const publish = async (text: string) => sendMessage({ cwd: f.b, adapter: "gitbeacon", session: "fixture", text });
+    await publish("initial");
+    for (let i = 0; i < 50 && updates.length < 2; i++) await delay(100);
+    assert.deepEqual(updates.map((item) => item.uri).sort(), [a.inboxUri, b.inboxUri].sort());
+    assert.equal(new Set(updates.map((item) => item.id)).size, 2);
+    assert.ok(updates.every((item) => item.id !== undefined));
+    await first.close();
+    await publish("after cancellation");
+    for (let i = 0; i < 50 && updates.length < 3; i++) await delay(100);
+    assert.deepEqual(updates.slice(2), [updates.find((item) => item.uri === b.inboxUri)]);
+    await second.close();
+  },
+);
 
 test(
   "2025 MCP resource subscriptions are explicit, connection-bound and never acknowledge messages",

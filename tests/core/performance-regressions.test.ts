@@ -5,13 +5,15 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { onlineSessions } from "../../src/core/connections.ts";
+import { inboxUri, onlineSessions } from "../../src/core/connections.ts";
 import { coordinationStatus, scanCoordination, trackRepository } from "../../src/core/coordination.ts";
 import { runDaemon } from "../../src/core/daemon.ts";
-import { newSessionToken, mcpIdentity, receiveMessages } from "../../src/core/mcp-mailbox.ts";
+import { sendMessage } from "../../src/core/mailbox.ts";
+import { acknowledgeMessages, newSessionToken, mcpIdentity, receiveMessages } from "../../src/core/mcp-mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
 import { enableSession } from "../../src/core/session-lifecycle.ts";
 import { hash } from "../../src/core/store.ts";
+import { createGitbeaconServer } from "../../src/mcp/server.ts";
 import { fixture } from "../helpers.ts";
 
 const ref = "refs/heads/main";
@@ -44,6 +46,35 @@ test("one receive resolves the repository once, even when binding an empty inbox
     bind.mock.calls.map((call) => call.arguments),
     [[repo, session.key]],
   );
+});
+
+test("a notification pass scans each repository once and keeps receipts per inbox", async (t) => {
+  const f = await fixture(t);
+  const a = await reader(f.b),
+    b = await reader(f.c);
+  const repo = await repository(f.b);
+  const event = await sendMessage({ cwd: f.a, adapter: "gitbeacon", session: "test", text: "notice" });
+  const batch = await receiveMessages(a);
+  await acknowledgeMessages({ ...a, deliveryId: batch.deliveryId! });
+  const runtime = createGitbeaconServer({ modern: true });
+  const updates = t.mock.method(runtime.server.server, "sendResourceUpdated", async () => {});
+  const uris = [a, b].map(({ session }) => inboxUri(repo.id, session));
+  const reads = countOpens(t, join(repo.directory, "events", `${event.id}.json`));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    assert.deepEqual(await runtime.delivery.listen(1, uris), uris);
+    t.mock.timers.tick(1000);
+    await runtime.delivery.close();
+    assert.equal(reads(), 1);
+    assert.deepEqual(
+      updates.mock.calls.map((call) => call.arguments[0]?.uri),
+      [uris[1]],
+    );
+  } finally {
+    // Restore real timers before countOpens synchronizes the built-in ESM exports.
+    t.mock.timers.reset();
+    await runtime.close();
+  }
 });
 
 test("a worktree edit triggers observation before the periodic fallback", { timeout: 30000 }, async (t) => {

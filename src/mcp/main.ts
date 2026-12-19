@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { isSpecType, SUBSCRIPTION_ID_META_KEY, type RequestId } from "@modelcontextprotocol/server";
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { createGitbeaconServer } from "./server.ts";
@@ -46,8 +47,13 @@ try {
     let shutdown: Promise<void> | undefined;
     const wire = new StdioServerTransport();
     const transport = serveStdio(
-      () => {
-        runtime = createGitbeaconServer({ cwd: values.cwd, signal: abort.signal, onDiagnostic: diagnostic });
+      ({ era }) => {
+        runtime = createGitbeaconServer({
+          cwd: values.cwd,
+          signal: abort.signal,
+          onDiagnostic: diagnostic,
+          modern: era === "modern",
+        });
         return runtime.server;
       },
       {
@@ -55,8 +61,51 @@ try {
         onerror: diagnostic,
       },
     );
+    // serveStdio owns listen routing. Narrow its capability-level ACK and enforce that exact subset on every update.
+    const pending = new Set<RequestId>();
+    const receive = wire.onmessage!;
+    wire.onmessage = (message) => {
+      if ("method" in message && message.method === "subscriptions/listen" && "id" in message) {
+        pending.add(message.id);
+      }
+      if (
+        "method" in message &&
+        message.method === "notifications/cancelled" &&
+        isSpecType.CancelledNotification(message) &&
+        message.params.requestId !== undefined
+      ) {
+        pending.delete(message.params.requestId);
+        runtime?.delivery.cancel(message.params.requestId);
+      }
+      receive(message);
+    };
+    const send = wire.send.bind(wire);
+    wire.send = async (message) => {
+      if ("id" in message && message.id != null) pending.delete(message.id);
+      if (!("method" in message)) return send(message);
+      if (isSpecType.SubscriptionsAcknowledgedNotification(message)) {
+        const id = message.params._meta?.[SUBSCRIPTION_ID_META_KEY];
+        if (!runtime || (typeof id !== "number" && typeof id !== "string") || !pending.delete(id)) return;
+        const filter = message.params.notifications;
+        if (filter.resourceSubscriptions) {
+          const accepted = await runtime.delivery.listen(id, filter.resourceSubscriptions);
+          if (!accepted) return;
+          if (accepted.length) filter.resourceSubscriptions = accepted;
+          else delete filter.resourceSubscriptions;
+        }
+      }
+      if (isSpecType.ResourceUpdatedNotification(message)) {
+        const id = message.params._meta?.[SUBSCRIPTION_ID_META_KEY];
+        if ((typeof id === "number" || typeof id === "string") && !runtime?.delivery.accepts(id, message.params.uri))
+          return;
+      }
+      await send(message);
+    };
     const stop = (code?: number) => {
-      if (code !== undefined) process.exitCode = code;
+      if (code !== undefined) {
+        process.exitCode = code;
+        abort.abort();
+      }
       shutdown ??= (async () => {
         abort.abort();
         await runtime?.close();

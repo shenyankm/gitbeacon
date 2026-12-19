@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fixture, git } from "../helpers.ts";
-import { connectMcp } from "./helpers.ts";
+import { connectMcp, inbox } from "./helpers.ts";
 import { repository } from "../../src/core/repository.ts";
 import { trackRepository } from "../../src/core/coordination.ts";
 import { addWorktree } from "../../src/core/git.ts";
@@ -57,7 +57,9 @@ test(
     const survivor = owner === first.transport.pid ? second : first;
     const notifications: unknown[] = [];
     survivor.client.setNotificationHandler("notifications/resources/updated", async (message) => {
-      notifications.push(await survivor.client.readResource({ uri: message.params.uri }));
+      const joined = survivor === first ? firstJoin : secondJoin;
+      assert.equal(message.params.uri, joined.inboxUri);
+      notifications.push(await survivor.client.readResource(inbox(joined)));
     });
     await survivor.client.listen({
       resourceSubscriptions: [survivor === first ? firstJoin.inboxUri : secondJoin.inboxUri],

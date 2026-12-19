@@ -100,9 +100,14 @@ test("a modern client retries an unsupported version on the same stdio connectio
   assert.equal(discovered.id, 2);
   assert.equal(discovered.result.resultType, "complete");
   assert.ok(discovered.result.capabilities.tools);
+  assert.equal(discovered.result.capabilities.resources.listChanged, false);
+  assert.equal(discovered.result._meta["io.modelcontextprotocol/serverInfo"].name, "gitbeacon");
+  assert.equal(discovered.result.ttlMs, 300_000);
   send(3, "tools/list", "2026-07-28");
   const listed = JSON.parse((await lines.next()).value!);
   assert.equal(listed.id, 3);
+  assert.equal(listed.result.ttlMs, 300_000);
+  assert.equal(listed.result.cacheScope, "private");
   assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === "receive_messages"));
   child.stdin.end();
   assert.deepEqual(await exited, [0, null]);
@@ -172,6 +177,7 @@ test(
       (value) => value.running,
     );
     const owner = before.state.pid;
+    assert.ok(!("token" in before.state));
     assert.ok(owner === first.transport.pid || owner === second.transport.pid);
     const closed = owner === first.transport.pid ? first : second;
     const survivor = owner === first.transport.pid ? second : first;

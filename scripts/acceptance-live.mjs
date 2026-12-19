@@ -129,7 +129,10 @@ try {
   );
   assert.deepEqual(report.errors, []);
   assert.ok(updates.length > 0);
-  const resource = await client.readResource({ uri: joined.inboxUri });
+  const resource = await client.readResource({
+    uri: joined.inboxUri,
+    _meta: { "io.github.shenyankm.gitbeacon/sessionToken": joined.sessionToken },
+  });
   assert.ok(JSON.stringify(resource).includes(pull.url));
   const repo = await repository(root);
   const event = (await eventsIn(repo)).find(
