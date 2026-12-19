@@ -42,6 +42,7 @@ test("source-linked plugin survives a cache copy and observes an explicit differ
   assert.equal(market.name, "gitbeacon-local");
   const cached = join(temp, "cache 'copy'");
   await cp(plugin, cached, { recursive: true });
+  await access(join(cached, "skills/gitbeacon-coordination/references/workflows.md"));
   const config = (await readJson(join(cached, ".mcp.json"))).mcpServers.gitbeacon;
   assert.deepEqual(config.env, { GITBEACON_STATE_DIR: state, GITBEACON_MAIN_REF: "refs/heads/develop" });
   const transport = new StdioClientTransport({
