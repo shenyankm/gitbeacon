@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { collectGarbage } from "../../src/core/cleanup.ts";
 import { readReceipt, sendMessage, sessionKey, sessionsIn } from "../../src/core/mailbox.ts";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../../src/core/mcp-mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
 import { enableSession } from "../../src/core/session-lifecycle.ts";
+import { GC_LOCK_TOKEN, withLock } from "../../src/core/store.ts";
 import { fixture } from "../helpers.ts";
 
 const ref = "refs/heads/main";
@@ -45,6 +47,24 @@ test("MCP receive survives retry without receipts; explicit acknowledgement is i
   assert.deepEqual(await receiveMessages(receiver), { notifications: [], deliveryId: null });
   assert.ok((await collectGarbage(f.b, { apply: true, retentionDays: 0 })).removed.includes(event.id));
   assert.equal((await acknowledgeMessages(ack)).alreadyAcknowledged, true);
+});
+
+test("explicit MCP acknowledgement waits for a concurrent cleanup", async (t) => {
+  const f = await fixture(t);
+  const receiver = await enroll(f.b);
+  const event = await sendMessage({ cwd: f.a, adapter: "test", session: "sender", text: "pending" });
+  const batch = await receiveMessages(receiver);
+  const repo = await repository(f.b);
+  let ack!: ReturnType<typeof acknowledgeMessages>;
+  await withLock(
+    join(repo.directory, "publish.lock"),
+    async () => {
+      ack = acknowledgeMessages({ ...receiver, deliveryId: batch.deliveryId! });
+      assert.equal(await Promise.race([ack, delay(150, "waiting")]), "waiting");
+    },
+    { token: GC_LOCK_TOKEN },
+  );
+  assert.deepEqual(await ack, { acknowledged: [event.id], alreadyAcknowledged: false });
 });
 
 test("a newer bounded delivery supersedes an older acknowledgement without losing unread events", async (t) => {

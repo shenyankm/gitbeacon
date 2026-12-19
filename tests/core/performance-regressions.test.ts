@@ -4,10 +4,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { onlineSessions } from "../../src/core/connections.ts";
 import { coordinationStatus, scanCoordination, trackRepository } from "../../src/core/coordination.ts";
-import { newSessionToken, mcpIdentity } from "../../src/core/mcp-mailbox.ts";
+import { newSessionToken, mcpIdentity, receiveMessages } from "../../src/core/mcp-mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
 import { enableSession } from "../../src/core/session-lifecycle.ts";
 import { hash } from "../../src/core/store.ts";
@@ -20,6 +20,30 @@ async function reader(cwd: string) {
   assert.ok(session);
   return { sessionToken, session, cwd, ref };
 }
+
+function countOpens(t: TestContext, path: string) {
+  const patched = t.mock.method(fs.promises, "open");
+  syncBuiltinESMExports();
+  t.after(() => {
+    patched.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return () => patched.mock.calls.filter((call) => call.arguments[0] === path).length;
+}
+
+test("one receive resolves the repository once, even when binding an empty inbox", async (t) => {
+  const f = await fixture(t);
+  const { cwd, sessionToken, session } = await reader(f.b);
+  const repo = await repository(cwd);
+  const reads = countOpens(t, join(repo.directory, "identity-ready.json"));
+  const bind = t.mock.fn(async () => {});
+  await receiveMessages({ cwd, ref, sessionToken, bind });
+  assert.equal(reads(), 1);
+  assert.deepEqual(
+    bind.mock.calls.map((call) => call.arguments),
+    [[repo, session.key]],
+  );
+});
 
 test("online presence reads are bounded, deduplicate shared sessions and refresh closures on the next observation", async (t) => {
   const f = await fixture(t),

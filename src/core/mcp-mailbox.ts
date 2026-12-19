@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { consumeMailbox } from "./consumer.ts";
 import { eventsIn, readReceipt, readSession, sessionKey, type Identity, type Notification } from "./mailbox.ts";
 import { inspectRepository, repository, type Repository } from "./repository.ts";
-import { checkStateDirectory, GC_LOCK_TOKEN, hash, isId, readJson, withLock, writeJson } from "./store.ts";
+import { checkStateDirectory, hash, isId, readJson, withLock, writeJson } from "./store.ts";
 
 export const MCP_INLINE_BYTES = 8192;
 const DETAIL_CHUNK_BYTES = 2048;
@@ -68,7 +68,12 @@ async function readDelivery(repo: Repository, key: string): Promise<Delivery | u
   return value;
 }
 
-export async function receiveMessages(options: McpMailboxOptions & { acceptUnavailableHistory?: boolean }) {
+export async function receiveMessages(
+  options: McpMailboxOptions & {
+    acceptUnavailableHistory?: boolean;
+    bind?: (repo: Repository, key: string) => Promise<void>;
+  },
+) {
   options = { ...options };
   const identity = mcpIdentity(options.sessionToken);
   const { repository: repo } = await inspectRepository(options.cwd, options.signal);
@@ -83,6 +88,7 @@ export async function receiveMessages(options: McpMailboxOptions & { acceptUnava
   await consumeMailbox({
     ...identity,
     cwd: options.cwd,
+    existingRepository: repo,
     ref: options.ref,
     signal: options.signal,
     acknowledgeUnavailableHistory: options.acceptUnavailableHistory,
@@ -107,6 +113,7 @@ export async function receiveMessages(options: McpMailboxOptions & { acceptUnava
       return false;
     },
   });
+  await options.bind?.(repo, key);
   return details ? { notifications, deliveryId, detailsRequired: true, details } : { notifications, deliveryId };
 }
 
@@ -206,7 +213,8 @@ export async function acknowledgeMessages(options: McpMailboxOptions & { deliver
           await writeJson(path, { ...delivery, phase: "acknowledged" }, () => options.signal?.throwIfAborted());
           return { acknowledged: delivery.eventIds, alreadyAcknowledged: false };
         },
-        { signal: options.signal, waitMs: 5000, busyToken: GC_LOCK_TOKEN, recoverDeadOwner: true },
+        // Explicit ACK waits for GC, which probes this session lock without waiting.
+        { signal: options.signal, waitMs: 5000, recoverDeadOwner: true },
       ),
     { signal: options.signal, waitMs: 5000, recoverDeadOwner: true },
   );

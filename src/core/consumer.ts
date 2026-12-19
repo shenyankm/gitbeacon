@@ -29,6 +29,8 @@ export interface DeliveryLocation {
 
 export interface MailboxOptions extends Identity {
   cwd: string;
+  /** Reuse the repository inspected for this request and require an open subscription. */
+  existingRepository?: Repository;
   ref: string;
   signal?: AbortSignal;
   /** false means queued but not durably accepted: retry without writing a receipt. */
@@ -55,7 +57,8 @@ export async function consumeMailbox(options: MailboxOptions): Promise<Notificat
   signal?.throwIfAborted();
   const cwd = options.cwd;
   const ref = options.ref;
-  const repo = await repository(cwd, signal);
+  const existingRepository = options.existingRepository;
+  const repo = existingRepository ? { ...existingRepository } : await repository(cwd, signal);
   const key = sessionKey(repo, identity, ref);
   const receipts = join(repo.directory, "receipts", key);
   await checkStateDirectory(receipts, true);
@@ -73,6 +76,8 @@ export async function consumeMailbox(options: MailboxOptions): Promise<Notificat
             async () => {
               signal?.throwIfAborted();
               const existing = await readSession(repo, key);
+              if (existingRepository && (!existing || existing.closedAt))
+                throw new Error("This subscription is closed or missing; use join_session to resume it.");
               if (existing?.closedAt) return false;
               // A daemon hint cannot rule out a later interrupted publication.
               current = await synchronizeRef(repo, ref, identity, signal);

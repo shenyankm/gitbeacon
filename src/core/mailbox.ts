@@ -66,7 +66,7 @@ export async function listSessions(cwd: string, signal?: AbortSignal): Promise<S
 
 export async function readSession(repo: Pick<Repository, "directory">, key: string): Promise<Session | undefined> {
   if (!isId(key)) throw new Error("Invalid session key.");
-  const value = await readJson(join(repo.directory, "sessions", `${key}.json`));
+  const value = await readJson(join(repo.directory, "sessions", `${key}.json`), true);
   if (value === undefined) return;
   return validateSession(value, key);
 }
@@ -96,7 +96,7 @@ export function validateSession(value: unknown, key: string): Session {
   return session;
 }
 
-export async function sessionsIn(repo: Repository): Promise<Session[]> {
+export async function sessionsIn(repo: Pick<Repository, "directory">): Promise<Session[]> {
   const sessions: Session[] = [];
   const names = (await readdir(join(repo.directory, "sessions"))).filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
   for (let offset = 0; offset < names.length; offset += 32) {
@@ -243,7 +243,11 @@ function orderUpstream(events: SharedEvent[]): SharedEvent[] {
 }
 
 /** Session-filtered scans require the caller to hold that session's consumption lock. */
-export async function eventsIn(repo: Repository, key?: string, signal?: AbortSignal): Promise<SharedEvent[]> {
+export async function eventsIn(
+  repo: Pick<Repository, "directory">,
+  key?: string,
+  signal?: AbortSignal,
+): Promise<SharedEvent[]> {
   if (key !== undefined && !isId(key)) throw new Error("Invalid receipt key.");
   signal?.throwIfAborted();
   if (key !== undefined) await checkStateDirectory(join(repo.directory, "receipts", key), true);
@@ -308,7 +312,7 @@ export async function eventsIn(repo: Repository, key?: string, signal?: AbortSig
 }
 
 export async function readReceipt(
-  repo: Repository,
+  repo: Pick<Repository, "directory">,
   key: string,
   eventId: string,
 ): Promise<{ eventId: string; status: "delivered" | "irrelevant"; at: string } | undefined> {
@@ -481,7 +485,7 @@ export async function sendMessage(
   const files = validateMessage(text, options.files ?? [], true, process.platform !== "win32");
   const posixPaths =
     process.platform !== "win32" && files.some((file) => /^(?:[\\/]|[A-Za-z]:)/.test(file) || parentPath.test(file));
-  const repo = await repository(cwd, signal);
+  const repo = await repository(cwd, signal, adapter !== "mcp");
   for (let offset = 0; offset < files.length; offset += 32) {
     const checks = await Promise.allSettled(
       files.slice(offset, offset + 32).map(async (file) => {
@@ -500,10 +504,11 @@ export async function sendMessage(
   return withLock(
     join(repo.directory, "publish.lock"),
     async () => {
-      await writeRepositoryMetadata(repo);
       const senderKey = sessionKey(repo, identity, ref);
       const sender = await readSession(repo, senderKey);
+      if (identity.adapter === "mcp" && !sender) throw new Error("Unknown sender; use join_session before sending.");
       if (sender?.closedAt) throw new Error("This session has left; use join before sending messages.");
+      await writeRepositoryMetadata(repo);
       const targets = (await sessionsIn(repo)).filter((other) => !other.closedAt && other.key !== senderKey);
       if (posixPaths && targets.some((target) => !target.posixPaths))
         throw new Error("POSIX filename messages require all recipients to register with a compatible POSIX receiver.");
