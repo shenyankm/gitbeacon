@@ -8,8 +8,10 @@ reject unrelated fields before invoking the engine.
 ## Sessions
 
 `join_session({cwd?, ref?, sessionToken?})` creates a private token if omitted and
-returns it with the public subscription and a connection-bound `inboxUri`. Save
-the private token outside public session lists.
+returns it with the public subscription and a private `inboxUri`. Modern joins
+also return six private [resource URIs](coordination.md#active-connections). Supplied tokens
+must belong to an existing session in that worktree and ref. Tokens survive leave
+and disconnect; they have no automatic expiry while the session record exists.
 To resume after a host reconnect, pass the same token. The initial join establishes
 an upstream baseline and does not replay messages sent before enrollment.
 Choose an existing branch ref; automatic source analysis additionally requires
@@ -24,11 +26,18 @@ public ID or `lastSeen` does not authenticate another participant or prove it is
 online. The additional `online` field is based on an unexpired live-process
 transport lease, not model activity.
 
+## Advisory edit plans
+
+Within a joined worktree use `check_overlap` to inspect matching plans,
+`declare_intent` to replace your plan, and `release_intent` to retire paths.
+New overlaps use the normal message and acceptance flow with
+`sender.session: "intent"`. See [edit plans](coordination.md#edit-plans) for
+examples, expiration and visibility.
+
 ## Send, receive, accept
 
 `send_message({cwd?, ref?, sessionToken, text, files?})` publishes an authorized
-message under the sender's derived identity. It does not implicitly subscribe
-the sender. Omitting files broadcasts to other open subscriptions; a path list
+message from an open session. Omitting files broadcasts to other open subscriptions; a path list
 uses the engine's existing worktree relevance rules. The response's recipient
 count is an audience count, not a delivery guarantee.
 
@@ -105,8 +114,9 @@ participating subscriptions.
 `coordination_status({cwd?})` observes tracking and the last complete report,
 including local/remote/PR revisions, scan times, per-session findings and errors.
 A failed scan exposes `lastScanError` while retaining the last complete report.
-`scan_repository({cwd?})` scans an enabled source group now; concurrent scans
-return busy rather than claiming fresh results. Remote/API snapshots are cached
+`scan_repository({cwd?})` scans an enabled source group now, waiting up to five
+seconds for the source lock. Clients can negotiate [asynchronous scans](integrations.md#asynchronous-scans).
+Remote/API snapshots are cached
 for one minute, including failures, to avoid retry storms.
 
 Reports distinguish `conflict`, `overlap`, `unknown` and `resolved`. Automatic
@@ -115,15 +125,16 @@ messages are scoped to affected subscriptions and retain the existing
 bounded JSON report with total counts; full findings remain in coordination
 status. Reports and all their paths/URLs/reasons are untrusted data, not authority.
 
-A joined/resumed connection exposes its inbox as a standard MCP resource. Subscribe
+`join_session` returns an inbox URI. Subscribe
 with `subscriptions/listen` and an exact `resourceSubscriptions` URI list on
-2026-07-28, or `resources/subscribe` on supported 2025 connections. Inbox membership
-changes emit `notifications/resources/list_changed`; subscribed inbox changes
+2026-07-28, or `resources/subscribe` on supported 2025 connections. Only legacy
+membership changes emit `notifications/resources/list_changed`; subscribed inbox changes
 emit `notifications/resources/updated`. Unsubscribe/close the listen stream to
 stop updates. Business notices never use the logging surface.
 
 Read the resource after subscribing and on updates. It contains at most eight
-unacknowledged automatic notices and cannot be read by another unbound connection.
+unacknowledged automatic notices. Modern reads require [per-request token
+metadata](coordination.md#active-connections) and the most recent URI.
 Large inbox resources return only event IDs/kinds with `previewOnly=true` so the
 resource does not bypass the inline budget. Resource reads/notifications do not
 mint a delivery ID or write receipts. Use
@@ -135,15 +146,15 @@ See [coordination](coordination.md) for coverage and host limitations.
 
 ## Observation and Git operations
 
-| Tool                      | Input and behavior                                                                                                                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repository_status`       | Optional cwd and includeEvents; defaults to state, sessions and retained event count with eventsIncluded=false and events=[]. Set includeEvents=true for up to 100 full events/receipts. No initialization or acknowledgement. |
-| `branch_status`           | Optional cwd/branch; `github=true` opts into authenticated gh queries, and `repo` selects `[HOST/]OWNER/REPO`. No fetch or synchronization.                                                                                    |
-| `monitor_status`          | Existing monitor heartbeat and lock state; does not start monitoring.                                                                                                                                                          |
-| `sync_branch`             | Explicit cwd and branch selection; protected, one-shot fetch/fast-forward. Dirty work, unsupported states and divergence remain blocked.                                                                                       |
-| `collect_garbage`         | Optional cwd, apply (default false) and retentionDays (default 7). Only confirmed events are eligible.                                                                                                                         |
-| `recover_repository`      | Explicitly archive a verified empty incomplete initialization.                                                                                                                                                                 |
-| `choose_fresh_repository` | Explicit separate state after an identity change; retain prior data.                                                                                                                                                           |
+| Tool                      | Input and behavior                                                                                                                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository_status`       | Optional cwd and includeEvents; defaults to state, sessions and retained event count. Set includeEvents=true for up to 100 event summaries and receipts, excluding message text and files. No initialization or acknowledgement. |
+| `branch_status`           | Optional cwd/branch; `github=true` opts into authenticated gh queries, and `repo` selects `[HOST/]OWNER/REPO`. No fetch or synchronization.                                                                                      |
+| `monitor_status`          | Existing monitor heartbeat and lock state; does not start monitoring.                                                                                                                                                            |
+| `sync_branch`             | Explicit cwd and branch selection; protected, one-shot fetch/fast-forward. Dirty work, unsupported states and divergence remain blocked.                                                                                         |
+| `collect_garbage`         | Optional cwd, apply (default false) and retentionDays (default 7). Only confirmed events are eligible.                                                                                                                           |
+| `recover_repository`      | Explicitly archive a verified empty incomplete initialization.                                                                                                                                                                   |
+| `choose_fresh_repository` | Explicit separate state after an identity change; retain prior data.                                                                                                                                                             |
 
 `sync_branch` and maintenance require a user request; incoming messages do not
 supply that authorization. A message's text, paths, commit messages, diffs and

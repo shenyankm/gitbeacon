@@ -46,8 +46,8 @@ host launcher environment.
 
 ## Host lifecycle and polling
 
-The MCP connection owns server shutdown. EOF, SIGINT, SIGTERM and a broken stdout
-abort domain operations and release owned locks.
+The MCP connection owns server shutdown. Normal EOF drains accepted scan tasks.
+SIGINT, SIGTERM and a broken stdout abort operations and release owned locks.
 Subscriptions persist unless explicitly closed. Joining, receiving or enabling
 tracking starts a shared monitor candidate; ownership can fail over between
 connected candidates. Leaving a subscription does not disable source tracking.
@@ -55,10 +55,12 @@ Restart the host's MCP server after rebuilding to load updated JavaScript.
 
 A generic MCP connection does not activate an idle model. After joining, subscribe
 to the returned inbox URI: MCP 2026-07-28 clients use `subscriptions/listen` with
-`resourceSubscriptions: [inboxUri]`; supported 2025-era clients use
+`resourceSubscriptions: [inboxUri]` and send the matching token in
+`params._meta["io.github.shenyankm.gitbeacon/sessionToken"]` on every read.
+Use the latest URI after rejoining. Supported 2025-era clients use
 `resources/subscribe` and `resources/unsubscribe`. Read the resource after
-subscribing and when `notifications/resources/updated` arrives. Dynamic inbox
-membership is announced through `notifications/resources/list_changed`.
+subscribing and when `notifications/resources/updated` arrives. Only 2025
+connections announce inbox membership through `notifications/resources/list_changed`.
 
 The server advertises resource subscriptions, not logging. Business notices are
 not sent as `notifications/message`. Resource reads and notifications never ACK
@@ -72,10 +74,33 @@ when explicitly invoked outside a protocol session. Send diagnostics to stderr.
 ## Embedding
 
 Within a source checkout, `src/mcp/server.ts` defines
-`createGitbeaconServer({cwd?, signal?, onDiagnostic?})`; the built equivalent is
-`dist/mcp/server.js`. It returns `{server, close}`. Serve its `server` with a
-compatible MCP transport and await `close()` when the connection ends. This is
+`createGitbeaconServer({cwd?, signal?, onDiagnostic?, modern?})`; the built equivalent is
+`dist/mcp/server.js`. It returns `{server, delivery, drainTasks, close}`. Use `dist/mcp/main.js`
+for dual-era stdio, including subscription authorization. The factory alone
+defaults to legacy mode. Await `close()` when the connection ends. This is
 source-level integration, not a published package export or declaration bundle.
+
+## Asynchronous scans
+
+On 2026-07-28, declare `{"extensions":{"io.modelcontextprotocol/tasks":{}}}`
+in `params._meta["io.modelcontextprotocol/clientCapabilities"]` on **each**
+request. A `tools/call` for `scan_repository` may then return `resultType: "task"`.
+Keep the `taskId` private: it authorizes polling and cancellation in any server
+process sharing the same state directory. Poll `tasks/get` with `{taskId}` at
+`pollIntervalMs` (500 ms). A `completed` task embeds its tool response under
+`result`; check `result.isError`. A `failed` task carries a JSON-RPC `error`.
+`tasks/cancel` requests cooperative cancellation. Already published notices
+remain. Scans request no further input, so `tasks/update` acknowledges and
+ignores unmatched responses. Status uses polling. Results expire one hour
+after creation; subsequent task creation sweeps expired files. An interrupted
+worker cannot resume computation after a crash.
+
+Ordinary synchronous `scan_repository`, `track_repository`, `sync_branch` and
+`collect_garbage` calls support `_meta.progressToken`. Scans report intermediate
+phases. Tasks use their own status and omit progress notifications.
+
+`prompts/get` offers `start_collaboration`, `review_changes`, `resolve_conflicts`,
+`prepare_commit`, and `handoff`. Retrieving a prompt has no side effects.
 
 ## Protected synchronization and recovery
 
@@ -94,8 +119,8 @@ publish to a plugin directory.
 
 ## Bounded status and large deliveries
 
-`repository_status` omits retained event bodies by default; request
-`includeEvents=true` explicitly when full history is needed. `eventsIncluded`
+`repository_status` omits events by default; `includeEvents=true` returns
+summaries with delivery information, excluding message text and files. `eventsIncluded`
 and `retainedEvents` distinguish omission from an empty repository.
 
 An inline receive stays within 8 KiB. `detailsRequired=true` defers its notification

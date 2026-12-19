@@ -3,7 +3,7 @@
 gitbeacon tracks a source's registered local repositories, branches and worktrees,
 configured remote branches, and (with GitHub authorization) accessible fork
 networks and open PRs. It diagnoses conflicts and routes durable notices to the
-participating subscriptions, then pushes notices to their bound MCP connections.
+participating subscriptions, then notifies active MCP listeners.
 It never treats a notice as authorization to change Git state.
 
 ## Enable
@@ -37,7 +37,7 @@ even before a participant joins; the server connection must remain open.
 
 The shared monitor observes all local branch/remote-tracking refs in registered
 repositories, all accessible worktrees, and their staged/working snapshots. The
-usual local scan delay is five seconds plus scan time; remote/API inventories
+periodic local scan delay is five seconds plus scan time; remote/API inventories
 refresh no more frequently than once per minute. Untracked non-ignored files are
 included; ignored files are not imported. Configured remote branches are fetched
 into a private observer. `github=true` additionally discovers accessible fork
@@ -47,12 +47,45 @@ monitor's heartbeat/ref loop. A group never overlaps its own in-flight scan.
 The initial upstream baseline does not suppress newly diagnosed notices about
 conflicts that predate enrollment.
 
+Filesystem hints from up to 128 tracked worktree roots trigger a scan of the
+affected sources, coalesced over 350 ms. Watches are recursive on macOS and
+top-level elsewhere. Periodic scans cover missed events and unsupported watches.
+The monitor caches up to 2,048 known comparisons for one minute, keyed by
+observer, ordered commit pair and case sensitivity. It still takes fresh worktree
+snapshots. Unknown results and explicit scans always retry the comparison.
+
+## Edit plans
+
+Use the same `cwd`, full `ref` and private `sessionToken` as the joined participant.
+
+```ts
+const files = ["src/auth.ts"];
+const check = await client.callTool({ name: "check_overlap", arguments: { ...scope, files } });
+// After reviewing overlaps and confirming permission to share the plan:
+await client.callTool({
+  name: "declare_intent",
+  arguments: { ...scope, files, intent: "Update the sign-in form", ttlSeconds: 900 },
+});
+await client.callTool({ name: "release_intent", arguments: scope });
+```
+
+Declarations replace or renew this participant's full set of paths (1–128,
+16 KiB serialized, optional description up to 512 characters). They apply to
+linked worktrees of one repository, independently of source tracking. Only
+share text appropriate for repository participants. Matching honors Git case
+settings and file/directory collisions. Both affected inboxes receive a durable
+`intent.overlap` warning on a new overlap. Repeating an unchanged plan refreshes
+its expiry without another warning. `check_overlap` defaults to your active
+plan. `release_intent` takes optional exact paths and otherwise clears the plan.
+Plans expire after 1–3600 seconds (default 900), on leave, or on rejoin. No
+operation here locks or modifies a working file.
+
 ## Results
 
 `coordination_status` returns tracking configuration and the latest source-group
 report: inventories, cloud/remote timestamps, coverage errors and per-session
 findings. `scan_repository` performs an immediate scan; it does not bypass remote
-caching. A concurrent scan returns a busy error. Failed scans expose
+caching. Manual scans wait up to five seconds for a busy source lock. Failed scans expose
 `lastScanError` without discarding the last complete report. Always check errors
 and timestamps: an old report is not evidence of a current clean state. Corrupt
 registrations are retained and quarantined; known unrelated sources continue.
@@ -78,18 +111,43 @@ retain private resumable inboxes, explicit ACK, partial-write recovery and GC.
 
 ## Active connections
 
-A joined or resumed MCP connection is bound to that participant's inbox URI:
+MCP 2026-07-28 lists only `gitbeacon://health`: local monitor status, active
+listen streams, latest observed notice age in milliseconds, and process-local
+tool counters. No participant credentials are needed for these aggregates.
 
-```text
-gitbeacon://inbox/<public-session-key>
+`join_session.resourceUris` includes `repository`, `worktrees`, `branches`,
+`sessions`, `conflicts` and `changes`. Use these exactly like `inboxUri` below.
+`conflicts` includes scan time, comparison hits and misses, and the caller's
+latest findings (`null` when unavailable). `changes` shows the pending candidate
+count before file relevance checks and up to 100 recent activity records, combining
+scan deltas, current session state and the caller's retained message/receipt
+metadata. It is a snapshot; cleanup and newer state can replace entries.
+Keep all private URIs and the token confidential. `inboxUri` grants change
+notifications only. Each read also requires the corresponding private token.
+For example, using the TypeScript client and the structured join result:
+
+```ts
+const { inboxUri, sessionToken } = joined;
+const stream = await client.listen({ resourceSubscriptions: [inboxUri] });
+if (stream.honoredFilter.resourceSubscriptions?.includes(inboxUri)) {
+  const inbox = await client.readResource({
+    uri: inboxUri,
+    _meta: { "io.github.shenyankm.gitbeacon/sessionToken": sessionToken },
+  });
+}
 ```
 
-Subscribe to the exact inbox URI using `subscriptions/listen` on MCP 2026-07-28
-or `resources/subscribe` on supported 2025 connections. The server announces
-changes via `notifications/resources/updated`; read the resource after subscribing
-and on updates for at most eight unacknowledged automatic notices. Dynamic inbox
-membership emits `notifications/resources/list_changed`. Another unbound
-connection cannot read or subscribe to the inbox merely by knowing its URI.
+Read after subscribing and on `notifications/resources/updated` for at most
+eight unacknowledged automatic notices. Check the acknowledged subset: the
+server considers the first 64 URIs per request and skips invalid grants.
+Cancel each stream by request ID (`stream.close()`), and subscribe again
+after reconnect. Any process sharing the same state root can use these
+explicit credentials. Leaving disables access. Every rejoin rotates the URI;
+replace the old listener. Missing, expired or unauthorized inboxes return
+`-32602`. Poll `receive_messages` if the host cannot supply read metadata.
+
+Supported 2025 clients retain connection-bound resources, `resources/subscribe`,
+`resources/unsubscribe` and `notifications/resources/list_changed`.
 Business data is not sent through logging notifications. Manual/file-scoped
 messages keep the original poll-time relevance rules.
 

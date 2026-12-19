@@ -14,8 +14,10 @@ Stdout carries only protocol traffic, except explicit `--help`/`--version` outpu
 `src/mcp/server.ts` registers strict input schemas, tool annotations and workflow
 instructions. It combines request cancellation with connection shutdown, tracks
 in-flight operations and starts monitoring lazily on join, receive or enabled
-tracking. Its server
-factory is also used directly by source-level integration tests.
+tracking. Its server factory is also used directly by source-level integration tests.
+`prompts.ts` provides read-only workflow instructions. The modern Tasks extension
+in `tasks.ts` persists scan handles before dispatch, serializes completion and
+cancellation, and lets other processes retrieve results by private task ID.
 
 `scripts/build.mjs` emits runnable JavaScript into `dist`; strict type checking is
 a separate `npm run typecheck` task. The private source project has no npm package
@@ -82,6 +84,12 @@ Groups scan concurrently under their individual locks. The daemon schedules scan
 without awaiting remote work in its heartbeat/ref loop, and aborts/settles all
 in-flight scans before releasing ownership.
 
+`intents.ts` serializes advisory plans under the repository publication lock.
+An interrupted notice publication is retried on the next plan mutation.
+`activity.ts` derives scan changes and normalizes session and delivery activity;
+`views.ts` serves scoped snapshots. The monitor uses coalesced filesystem hints
+and a bounded cache for unchanged revision pairs alongside the periodic scan.
+
 `conflicts.ts` imports refs into a private bare observer matching the source's
 SHA-1/SHA-256 object format. Separate temporary indexes and fixed-date synthetic
 commits represent staged and working snapshots. A whitelist of non-executable
@@ -104,11 +112,14 @@ Automatic findings use the existing message event/receipt machinery. Per-session
 coordination cursors deduplicate stable reports, preserve interrupted publication
 and distinguish subsequent changes/resolutions. Unread notices survive disconnect.
 
-`connections.ts` binds joined/resumed subscriptions to this transport. It renews
-10-second presence leases, serves automatic notices through inbox resources,
-announces resource-list/inbox updates to subscribers,
-and removes its presence on shutdown. Resource reads are connection-bound and do
-not confirm receipt. There is no cross-process command execution or implicit ACK.
+`connections.ts` renews ten-second presence leases and removes them on shutdown.
+Modern reads resolve the repository and session from the URI, validate the
+activation-specific grant and check a private token on each request. The stdio
+entry narrows the SDK's subscription acknowledgement to valid grants and gates
+updates by listen request ID. Only legacy clients use connection-bound access.
+`outputs.ts` declares the tools' output schemas. Discovery, templates and tools
+have five-minute private cache hints; the health-only resource list has one minute.
+Inbox reads are private with zero TTL and never confirm receipt.
 Resource updates are transport signals, not guaranteed model-context injection.
 
 ## Validation
@@ -133,7 +144,7 @@ Security constraints remain in MCP so standalone clients retain them.
 
 ## Context boundaries
 
-Repository snapshots omit event bodies unless explicitly requested. MCP inline
+MCP repository snapshots omit message bodies and file lists even with `includeEvents`. MCP inline
 batches have an 8 KiB UTF-8 budget. Oversized single notifications are persisted
 as a pending snapshot bound into its delivery ID; 2 KiB UTF-8 detail pages track
 contiguous progress under the same session lock. Neither pages nor bounded

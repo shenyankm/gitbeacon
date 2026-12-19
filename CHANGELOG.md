@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### MCP 2026-07-28
+
+- Upgrade the TypeScript server and client to 2.6.0. Declare output schemas for all 20 tools and private cache hints for discovery.
+- Add advisory file plans and overlap warnings, incremental source scans, activity summaries, private resource views and `gitbeacon://health`.
+- Add five workflow prompts, progress notifications and negotiated, durable [scan tasks](docs/integrations.md#asynchronous-scans).
+- Keep modern resource discovery stable. Authorize subscriptions by grant, check private read metadata per request, and rotate the URI on rejoin. See [migration](docs/migration.md). The 2025 resource workflow remains connection-bound.
+- Reject unknown resume and sender tokens. Omit message bodies and file lists from repository summaries and the lock token from monitor status.
+- Resolve the repository once per receive and scan events once per repository per notification pass. Explicit acknowledgements now wait up to five seconds for cleanup to release the publication lock.
+
 ### Rename to gitbeacon
 
 - Rename the private source project and MCP server to `gitbeacon`; explicitly describe it as a Model Context Protocol server in the READMEs and project metadata.

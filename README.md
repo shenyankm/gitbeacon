@@ -9,7 +9,7 @@ notify the relevant connected sessions.
 
 [中文说明](README.zh-CN.md) · [Documentation](docs/README.md) · [Tools](docs/shared-messages.md) · [Migration](docs/migration.md)
 
-The server uses MCP over stdio, with typed tools, connection-bound inbox resources
+The server uses MCP over stdio, with typed tools, private inbox resources
 and standard resource subscriptions. Polling and explicit acknowledgement remain
 available. Host-side model activation is separate: transport delivery does not
 inject chat context or wake an idle model.
@@ -60,7 +60,8 @@ executable or package-name SDK import is provided.
 1. Call `repository_status` or `list_sessions` for observation without creating
    relay state.
 2. Call `join_session` for each independent participant. Keep the returned private
-   `sessionToken`; supplying it again resumes the same subscription. Use an
+   `sessionToken`; supplying it again resumes the same subscription in its original
+   worktree and ref. Omit the token to create a new subscription. Use an
    existing full `ref` (`refs/heads/main` by default). For automatic same-source
    analysis, also authorize `track_repository` as described below; joining alone
    does not enable it.
@@ -91,19 +92,33 @@ same-source clones without merging their existing private mailboxes. Use
 forks, branches and open PRs. Configured remote branches are fetched into a private
 observer, never into user refs or worktrees.
 
+While editing, use `check_overlap` before declaring an advisory plan with
+`declare_intent`. Plans are scoped to one repository and expire after 15 minutes
+by default. An overlap alerts both participants without blocking writes.
+Use `release_intent` when finished. [Examples and limits](docs/coordination.md#edit-plans).
+
 The monitor examines registered local branches and clean/dirty worktree snapshots
 on each pass (normally five seconds); remote/API inventories refresh at most once
 per minute. Findings distinguish confirmed Git conflicts, cleanly mergeable path
 overlap, and unknown/incomplete analysis. Changed findings and resolutions become
-durable, session-scoped messages. Joined connections receive inbox resource
-updates after standard resource subscription; read the inbox for the notices.
-Hosts without subscriptions can poll and
-must explicitly acknowledge complete batches.
+durable, session-scoped messages.
+
+On MCP 2026-07-28, subscribe with `subscriptions/listen` using the latest private
+`inboxUri` or a URI from `resourceUris` returned by `join_session`. Rejoining
+replaces these URIs. `resources/list` exposes only `gitbeacon://health`.
+Each private `resources/read` needs the matching `sessionToken` in
+`params._meta["io.github.shenyankm.gitbeacon/sessionToken"]`. Read once after
+subscription and on updates. Legacy 2025 clients retain connection-bound resources.
+Hosts without metadata or subscriptions can poll `receive_messages`.
+All clients must explicitly acknowledge complete batches.
 
 Use `coordination_status` to inspect coverage/errors and `scan_repository` for an
 immediate local scan (the remote cache still applies). `list_sessions.online`
 means a live transport lease, not proof of model activity. See
 [coordination](docs/coordination.md) for setup, limitations and the protocol.
+Five workflow prompts are available via `prompts/list`. Long operations accept
+progress tokens. Modern clients declaring the [Tasks extension](docs/integrations.md#asynchronous-scans)
+can poll or cancel a durable scan across connections.
 
 ## Tools
 
@@ -112,6 +127,7 @@ means a live transport lease, not proof of model activity. See
 | Observe                  | `repository_status`, `branch_status`, `list_sessions`, `monitor_status`            |
 | Source coordination      | `track_repository`, `coordination_status`, `scan_repository`                       |
 | Participate              | `join_session`, `leave_session`                                                    |
+| Edit plans               | `declare_intent`, `check_overlap`, `release_intent`                                |
 | Messages                 | `send_message`, `receive_messages`, `read_message_details`, `acknowledge_messages` |
 | Explicit Git update      | `sync_branch`                                                                      |
 | Maintenance and recovery | `collect_garbage`, `recover_repository`, `choose_fresh_repository`                 |
@@ -125,7 +141,7 @@ No Web console, HTTP listener or repository catalog is included.
 
 Joining, receiving, or enabling tracking starts a shared monitor candidate. The
 monitor uses the existing filesystem lock and is owned by a connected MCP process. Another participating process can take
-over when its owner exits. Bound connections announce inbox changes to resource subscribers without
+over when its owner exits. The server announces inbox changes to resource subscribers without
 acknowledging notices; polling remains the fallback.
 
 Each server instance admits a burst of 60 tool calls, replenishes one call per

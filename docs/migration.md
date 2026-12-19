@@ -26,8 +26,10 @@ refactor; old plugin, CLI and native-host state migration is not provided.
 - `GITBEACON_MAIN_REF` selects the default full branch ref.
 - `GITBEACON_REPOSITORY_IDS` supplies explicit identities for read-only Git
   common directories; otherwise `.gitbeacon-id` records the repository identity.
-- Inbox resources use `gitbeacon://inbox/<public-session-key>`; discover the URI
-  returned by the current connection rather than inventing one.
+- For gitbeacon 2026-07-28 clients upgrading from connection-bound resources,
+  resume with the original worktree, ref and token. Use the new private URI from
+  `join_session` and pass the token in the [read metadata](coordination.md#active-connections).
+  Existing unread notices and receipts remain in place.
 
 The previous `WORKTREE_SYNC_*` / `WORKTREE_MAIN_REF` environment variables,
 `.git-relay-id` marker and `worktree-agent-sync` state directory are not read.
@@ -41,7 +43,7 @@ been removed, not hidden behind a compatibility flag.
 
 Use standard resource subscriptions for automatic change notices:
 `subscriptions/listen` on MCP 2026-07-28, or `resources/subscribe` on supported
-2025-era connections. Read the bound inbox resource after subscribing and when
+2025-era connections. Read the inbox resource after subscribing and when
 it changes. No business messages are sent through `notifications/message`.
 Hosts without resource subscriptions can poll `receive_messages` instead.
 

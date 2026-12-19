@@ -22,8 +22,12 @@ independent private session handles, receive without acknowledgement,
 disconnect/reconnect, explicit/idempotent acceptance, stale/damaged batch
 rejection, partial-write retry, monitor ownership and repository isolation.
 Protocol discovery checks reject removed Web and legacy migration tools. Resource
-regressions cover 2026 listen filters, 2025 subscribe/unsubscribe, connection-bound
-access, resource-list changes and the absence of business logging notifications.
+regressions cover 2026 listen filters, cancellation, per-read authorization,
+2025 connection-bound subscriptions and the absence of business logging notifications.
+Two-process tests cover concurrent edit plans, isolated inbox receipts, scoped
+activity and conflict views, progress, prompt discovery and negotiated Tasks.
+Monitor tests check early file-change detection, comparison reuse and recovery
+from incomplete observations.
 Namespace checks preserve old data without importing its identities or inbox.
 Safety regressions cover bounded/refilling tool-call budgets, concurrent-call
 limits, diagnostic sanitization and same-connection protocol-version retry.
@@ -69,7 +73,7 @@ corrupt publication cursors, sparse snapshots and observer merge-driver isolatio
 GitHub pagination/fork/open-PR/closure fixtures exercise real local fetches and
 merge diagnosis; fixture HTTP responses are not counted as live API evidence.
 
-Real independent stdio processes verify automatic detection/push, connection-bound
+Real independent stdio processes verify automatic detection/push, token-authorized
 resource access, online/offline leases, no implicit ACK and unread reconnection.
 
 Additional acceptance is deliberately separate from `npm test`:
