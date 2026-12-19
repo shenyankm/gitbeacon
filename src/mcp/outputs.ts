@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { trackingSchema } from "../core/coordination.ts";
+import { intentFiles, intentText } from "../core/intents.ts";
 import { views } from "../core/views.ts";
 
 const id = z.string().regex(/^[a-f0-9]{64}$/);
@@ -44,7 +45,17 @@ const coordination = z.strictObject({
   lastScanError: z.object({ at: z.string(), message: z.string() }).optional(),
 });
 
+const intent = z.strictObject({
+  files: z.array(z.string()),
+  expiresAt: count.nullable(),
+  overlaps: z.array(
+    z.strictObject({ sessionKey: id, files: intentFiles, intent: intentText.optional(), expiresAt: count }),
+  ),
+});
 export const outputs = {
+  declare_intent: intent,
+  release_intent: intent,
+  check_overlap: intent,
   repository_status: z.strictObject({
     initialized: z.boolean(),
     capturedAt: z.string(),

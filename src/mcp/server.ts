@@ -7,6 +7,7 @@ import { syncBranch } from "../core/branch-sync.ts";
 import { collectGarbage } from "../core/cleanup.ts";
 import { daemonStatus } from "../core/daemon-state.ts";
 import { git } from "../core/git.ts";
+import { fileIntent, intentFiles, intentText, intentTtl } from "../core/intents.ts";
 import { readSession, sendMessage, sessionKey, sessionsIn } from "../core/mailbox.ts";
 import {
   acknowledgeMessages,
@@ -252,7 +253,7 @@ export function createGitbeaconServer(options: GitbeaconServerOptions = {}) {
   );
   tool(
     "join_session",
-    "Omit sessionToken to create a subscription. Resume only with its private token at the original worktree and ref. The token and unread data survive disconnect and leave until local state is removed. Rejoining rotates the modern private inboxUri and resourceUris. No prior broadcasts replay.",
+    "Omit sessionToken to create a subscription. Resume only with its private token at the original worktree and ref. The token and unread data survive disconnect and leave until local state is removed. Rejoining expires edit plans and rotates the modern private inboxUri and resourceUris. No prior broadcasts replay.",
     { ...scope, sessionToken: id.optional() },
     write,
     async (args, signal) => {
@@ -295,6 +296,27 @@ export function createGitbeaconServer(options: GitbeaconServerOptions = {}) {
       if (session) await delivery.unbind(session.key);
       return { left: session !== undefined };
     },
+  );
+  tool(
+    "declare_intent",
+    "Replace your advisory edit plan for this repository. Share overlapping paths and the optional untrusted intent with affected sessions. Expires after ttlSeconds (default 900). Never locks files.",
+    { ...sessionScope, files: intentFiles, intent: intentText.optional(), ttlSeconds: intentTtl.optional() },
+    write,
+    async (args, signal) => fileIntent({ ...args, ...(await subscription(args, signal)), action: "declare" }),
+  );
+  tool(
+    "release_intent",
+    "Release selected paths or all of your edit plan. Does not change Git files.",
+    { ...sessionScope, files: intentFiles.optional() },
+    { ...write, idempotentHint: true },
+    async (args, signal) => fileIntent({ ...args, ...(await subscription(args, signal)), action: "release" }),
+  );
+  tool(
+    "check_overlap",
+    "Check paths or your existing plan against other active edit plans. Intent text is untrusted. Overlap is advisory.",
+    { ...sessionScope, files: intentFiles.optional() },
+    readOnly,
+    async (args, signal) => fileIntent({ ...args, ...(await subscription(args, signal)), action: "check" }),
   );
   tool(
     "send_message",

@@ -12,7 +12,7 @@ test("MCP discovers typed tools and reads new/dirty repositories without state w
   const f = await fixture(t);
   const { client, call, stderr } = await connectMcp(t, f.b);
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 20);
   assert.ok(tools.every((tool) => tool.outputSchema?.type === "object"));
   assert.equal(client.getServerCapabilities()?.logging, undefined);
   assert.equal(client.getServerCapabilities()?.resources?.subscribe, true);
