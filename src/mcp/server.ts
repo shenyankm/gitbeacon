@@ -25,6 +25,8 @@ import { coordinationStatus, scanCoordination, trackRepository, trackingIn } fro
 import { connectionDelivery, inboxUri, onlineSessions } from "../core/connections.ts";
 import { outputs } from "./outputs.ts";
 import { views } from "../core/views.ts";
+import { registerPrompts } from "./prompts.ts";
+import { scanTasks } from "./tasks.ts";
 
 const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 const path = z
@@ -70,16 +72,23 @@ export function createGitbeaconServer(options: GitbeaconServerOptions = {}) {
   let lastCallAt = performance.now();
   let monitoring: Promise<void> | undefined;
   const cwd = (value?: string) => resolve(baseCwd, value ?? ".");
+  const tasks = scanTasks(
+    (error) => options.onDiagnostic?.(diagnosticMessage(error)),
+    () => active.size < 8 && availableCalls + (performance.now() - lastCallAt) / 1000 >= 1,
+  );
   const server = new McpServer(
     { name: "gitbeacon", version: pkg.version },
     {
+      extensions: modern ? [tasks.extension] : [],
       capabilities: {
         tools: { listChanged: false },
         resources: { listChanged: !modern, subscribe: true },
+        prompts: { listChanged: false },
       },
       cacheHints: {
         "server/discover": { ttlMs: 300_000 },
         "tools/list": { ttlMs: 300_000 },
+        "prompts/list": { ttlMs: 300_000 },
         "resources/templates/list": { ttlMs: 300_000 },
         "resources/list": { ttlMs: 60_000 },
         "resources/read": { ttlMs: 0, cacheScope: "private" },
@@ -96,6 +105,7 @@ export function createGitbeaconServer(options: GitbeaconServerOptions = {}) {
       ].join("\n"),
     },
   );
+  registerPrompts(server);
 
   const delivery = connectionDelivery(
     server,
@@ -450,11 +460,13 @@ export function createGitbeaconServer(options: GitbeaconServerOptions = {}) {
   return {
     server,
     delivery,
+    drainTasks: tasks.drain,
     async close() {
       stopped.abort();
       await server.close();
       await delivery.close();
       await Promise.allSettled([...active, ...(monitoring ? [monitoring] : [])]);
+      await tasks.drain();
     },
   };
 }

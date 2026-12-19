@@ -4,6 +4,7 @@ import { isSpecType, SUBSCRIPTION_ID_META_KEY, type RequestId } from "@modelcont
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { createGitbeaconServer } from "./server.ts";
+import { missingTasks, supportsTasks } from "./tasks.ts";
 import { diagnosticMessage } from "../core/diagnostics.ts";
 
 let blocked = false;
@@ -66,6 +67,14 @@ try {
     const receive = wire.onmessage!;
     wire.onmessage = (message) => {
       if ("method" in message && message.method === "subscriptions/listen" && "id" in message) {
+        const filter = message.params?.notifications;
+        if (filter && typeof filter === "object" && "taskIds" in filter && !supportsTasks(message.params?._meta)) {
+          const { code, message: description, data } = missingTasks();
+          void wire
+            .send({ jsonrpc: "2.0", id: message.id, error: { code, message: description, data } })
+            .catch(diagnostic);
+          return;
+        }
         pending.add(message.id);
       }
       if (
@@ -107,6 +116,7 @@ try {
         abort.abort();
       }
       shutdown ??= (async () => {
+        if (code === undefined) await runtime?.drainTasks();
         abort.abort();
         await runtime?.close();
         await transport.close();
