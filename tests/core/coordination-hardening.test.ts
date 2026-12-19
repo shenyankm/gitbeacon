@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fixture, git } from "../helpers.ts";
 import { addWorktree } from "../../src/core/git.ts";
+import { scanChanges, type ScanReport } from "../../src/core/activity.ts";
 import { repository } from "../../src/core/repository.ts";
 import { coordinationStatus, scanCoordination, trackRepository } from "../../src/core/coordination.ts";
 import { enableSession } from "../../src/core/session-lifecycle.ts";
@@ -21,6 +22,21 @@ async function subscribe(cwd: string) {
   await enableSession({ cwd, ref: "refs/heads/main", ...mcpIdentity(newSessionToken()) });
 }
 const findings = (report: any) => report.sessions.flatMap((session: any) => session.issues);
+
+test("incomplete scans defer conflict resolution until coverage recovers", () => {
+  const partial: ScanReport = {
+    source: "repo",
+    revisions: [],
+    sessions: [{ key: "receiver", issues: [], errors: ["unavailable"] }],
+    errors: ["unavailable"],
+    changes: [{ type: "conflict.detected", sessionKey: "receiver", id: "peer", at: "earlier" }],
+  };
+  assert.deepEqual(scanChanges(partial, partial, "now"), []);
+  const clean = { ...partial, sessions: [{ key: "receiver", issues: [], errors: [] }], errors: [] };
+  const resolved = scanChanges(partial, clean, "now");
+  assert.deepEqual(resolved, [{ type: "conflict.resolved", sessionKey: "receiver", id: "peer", at: "now" }]);
+  assert.deepEqual(scanChanges({ ...clean, changes: [...partial.changes!, ...resolved] }, clean, "later"), []);
+});
 
 async function independent(root: string) {
   const cwd = join(root, "independent");

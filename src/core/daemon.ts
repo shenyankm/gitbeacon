@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { collectRepository, retentionDays } from "./cleanup.ts";
 import { sessionsIn } from "./mailbox.ts";
 import { synchronizeRef } from "./publisher.ts";
-import { scanCoordination } from "./coordination.ts";
+import { scanCoordination, type ComparisonCache } from "./coordination.ts";
 import {
   BusyError,
   checkManagedRoot,
@@ -74,8 +75,71 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
       const cleanup = new Map<string, { completed: number; nextAttempt: number }>();
       const missing = new Set<string>();
       const scans = new Set<Promise<void>>();
+      let debounce: NodeJS.Timeout | undefined;
+      const watchers = new Map<string, FSWatcher>();
+      const dirty = new Set<string>();
+      const cache: ComparisonCache = new Map();
+      let roots = new Map<string, string>();
       const scanController = new AbortController();
       const scanSignal = AbortSignal.any([options.signal, scanController.signal]);
+      function scan(full: boolean) {
+        if (scanSignal.aborted || scans.size >= 8 || (!full && !dirty.size)) return;
+        const sources = full ? undefined : new Set(dirty);
+        dirty.clear();
+        const observed = full ? new Map<string, string>() : undefined;
+        const pending = scanCoordination(scanSignal, undefined, { cache, roots: observed, sources })
+          .then(() => {
+            if (!observed || scanSignal.aborted) return;
+            roots = observed;
+            for (const [path, watcher] of watchers)
+              if (!roots.has(path)) {
+                watcher.close();
+                watchers.delete(path);
+              }
+            for (const path of roots.keys()) {
+              if (watchers.has(path) || watchers.size >= 128) continue;
+              // Watch hints only accelerate the periodic scan. Avoid recursive per-directory watches on Linux.
+              try {
+                const watcher = watch(
+                  path,
+                  { persistent: false, recursive: process.platform === "darwin" },
+                  (_event, file) => {
+                    const source = roots.get(path);
+                    if (
+                      !source ||
+                      scanSignal.aborted ||
+                      file === ".git" ||
+                      file?.startsWith(".git/") ||
+                      (file && join(path, file).startsWith(root + "/"))
+                    )
+                      return;
+                    dirty.add(source);
+                    debounce ??= setTimeout(() => {
+                      debounce = undefined;
+                      scan(false);
+                    }, 350);
+                  },
+                );
+                watcher.on("error", () => {
+                  watcher.close();
+                  watchers.delete(path);
+                });
+                watchers.set(path, watcher);
+              } catch {
+                /* Periodic observation still covers unsupported paths. */
+              }
+            }
+          })
+          .catch(async (error) => {
+            if (!scanSignal.aborted)
+              await emit({
+                type: "coordination.error",
+                message: error instanceof Error ? error.message : String(error),
+              });
+          })
+          .finally(() => scans.delete(pending));
+        scans.add(pending);
+      }
       try {
         await heartbeat();
         heartbeatTimer = setInterval(() => void heartbeat().catch(() => {}), Math.min(intervalMs, 5000));
@@ -233,22 +297,13 @@ export async function runDaemon(options: DaemonOptions): Promise<void> {
                 });
             }
           }
-          if (!scanSignal.aborted) {
-            const scan = scanCoordination(scanSignal)
-              .catch(async (error) => {
-                if (!scanSignal.aborted)
-                  await emit({
-                    type: "coordination.error",
-                    message: error instanceof Error ? error.message : String(error),
-                  });
-              })
-              .finally(() => scans.delete(scan));
-            scans.add(scan);
-          }
+          scan(true);
           if (!options.signal.aborted) await delay(intervalMs, undefined, { signal: options.signal }).catch(() => {});
         }
       } finally {
         scanController.abort();
+        clearTimeout(debounce);
+        for (const watcher of watchers.values()) watcher.close();
         await Promise.allSettled(scans);
         clearInterval(heartbeatTimer);
         await pendingHeartbeat?.catch(() => {});

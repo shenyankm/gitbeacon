@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { onlineSessions } from "../../src/core/connections.ts";
 import { coordinationStatus, scanCoordination, trackRepository } from "../../src/core/coordination.ts";
+import { runDaemon } from "../../src/core/daemon.ts";
 import { newSessionToken, mcpIdentity, receiveMessages } from "../../src/core/mcp-mailbox.ts";
 import { repository } from "../../src/core/repository.ts";
 import { enableSession } from "../../src/core/session-lifecycle.ts";
@@ -43,6 +44,35 @@ test("one receive resolves the repository once, even when binding an empty inbox
     bind.mock.calls.map((call) => call.arguments),
     [[repo, session.key]],
   );
+});
+
+test("a worktree edit triggers observation before the periodic fallback", { timeout: 30000 }, async (t) => {
+  const f = await fixture(t);
+  await reader(f.b);
+  await trackRepository(f.b);
+  const controller = new AbortController();
+  const daemon = runDaemon({ signal: controller.signal, intervalMs: 60000 });
+  try {
+    const report = async () =>
+      (await coordinationStatus(f.b)).report as { checkedAt: string; changes: { type: string }[] } | null;
+    for (let i = 0; i < 100 && !(await report()); i++) await delay(100);
+    const first = await report();
+    assert.ok(first);
+    await delay(100);
+    await writeFile(join(f.b, "shared.txt"), "working edit\n");
+    for (let i = 0; i < 100; i++) {
+      await delay(100);
+      const next = await report();
+      if (next?.changes.some((event) => event.type === "worktree.changed")) {
+        assert.notEqual(next.checkedAt, first.checkedAt);
+        return;
+      }
+    }
+    assert.fail("The worktree watcher did not refresh the report");
+  } finally {
+    controller.abort();
+    await daemon;
+  }
 });
 
 test("online presence reads are bounded, deduplicate shared sessions and refresh closures on the next observation", async (t) => {
@@ -140,10 +170,16 @@ test(
     await trackRepository(f.b);
     await f.commit(f.a, "shared.txt", "peer edit\n");
     for (const cwd of [f.b, f.c]) await writeFile(join(cwd, "shared.txt"), "same unfinished edit\n");
-    await scanCoordination();
+    const cache = new Map();
+    await scanCoordination(undefined, undefined, { cache });
+    await scanCoordination(undefined, undefined, { cache });
     const first = (await coordinationStatus(f.b)).report as {
+      metrics: { comparisonMisses: number; comparisonHits: number };
+      changes: { type: string }[];
       sessions: { key: string; issues: { level: string; target: { root: string } }[] }[];
     };
+    assert.equal(first.metrics.comparisonMisses, 0);
+    assert.ok(first.metrics.comparisonHits > 0);
     assert.equal(first.sessions.length, 2);
     const roots = new Set<string>();
     for (const session of first.sessions) {
@@ -152,8 +188,10 @@ test(
     }
     assert.deepEqual(roots, new Set([f.b, f.c]));
     for (const cwd of [f.b, f.c]) await writeFile(join(cwd, "shared.txt"), "base\n");
-    await scanCoordination();
+    await scanCoordination(undefined, undefined, { cache });
     const second = (await coordinationStatus(f.b)).report as typeof first;
+    assert.ok(second.changes.some((change) => change.type === "worktree.changed"));
+    assert.ok(second.changes.some((change) => change.type === "conflict.resolved"));
     assert.ok(
       second.sessions.every((session) => session.issues.length === 0),
       "A previous scan's conflict survived a fresh snapshot",
